@@ -1,0 +1,6 @@
+ph87
+*.o
+results/*.csv
+results/*.log
+results/*.tmp
+.DS_Store
