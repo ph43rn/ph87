@@ -20,6 +20,19 @@ This is useful when assessing environments where untrusted workloads share CPU/c
 
 PH-87 does not steal secrets. It demonstrates that a local covert communication path exists when two cooperating processes share microarchitectural resources.
 
+## Supported Architecture
+
+PH-87 targets **Linux on x86_64** CPUs with invariant TSC and the x86 cache-timing instructions used by the harness:
+
+- `rdtscp` / `rdtsc` for cycle-level timing.
+- `clflush` for the strong Flush+Reload-style channel.
+- Shared LLC/L3 behavior for the Prime+Probe-style channel.
+- `sched_setaffinity(2)` for pinning TX/RX to selected CPU cores.
+
+The default L3 parameters were tuned on an Intel x86_64 laptop CPU with shared L3 cache. Other Intel/AMD x86_64 systems may need timing adjustments through `PH87_HALF_CYCLES`, `PH87_SAMPLES_PER_HALF`, `PH87_L3_PROBE_KB`, `PH87_L3_EVICT_MB`, and `PH87_L3_CHUNK_KB`.
+
+This is not portable to ARM/macOS as-is because it relies on x86 intrinsics from `<x86intrin.h>` and Linux scheduling/memory APIs.
+
 ## Build
 
 ```bash
