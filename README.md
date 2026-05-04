@@ -85,6 +85,16 @@ Write CSV evidence:
 PH87_CHANNEL=l3 PH87_VALIDATE=1 PH87_VERBOSE_BITS=0 PH87_CSV=results/l3.csv ./ph87
 ```
 
+Reconstruct a synthetic demo payload:
+
+```bash
+printf 'heyyou123\n' > ~/Desktop/ph87_demo_secret.txt
+PH87_INPUT_FILE=~/Desktop/ph87_demo_secret.txt PH87_VERBOSE_BITS=0 ./ph87
+PH87_CHANNEL=l3 PH87_INPUT_FILE=~/Desktop/ph87_demo_secret.txt PH87_VERBOSE_BITS=0 ./ph87
+```
+
+Payload mode uses repetition and majority voting by default (`PH87_PAYLOAD_REPEAT=5`) so a short expo string can be reconstructed cleanly even when the raw channel has occasional bit errors.
+
 ## Important Environment Variables
 
 | Variable | Default | Purpose |
@@ -96,6 +106,8 @@ PH87_CHANNEL=l3 PH87_VALIDATE=1 PH87_VERBOSE_BITS=0 PH87_CSV=results/l3.csv ./ph
 | `PH87_LOAD_WORKERS` | `0` | Add synthetic CPU load workers. |
 | `PH87_VERBOSE_BITS` | `1` | Print first TX/RX bits. |
 | `PH87_CSV` | unset | Append per-run results to CSV. |
+| `PH87_INPUT_FILE` | unset | Read a small synthetic text payload and print expected vs reconstructed bytes. |
+| `PH87_PAYLOAD_REPEAT` | `5` | Odd repetition factor for payload reconstruction demos. |
 | `PH87_TX_CORE` | `0` | CPU for transmitter. |
 | `PH87_RX_CORE` | `1` | CPU for receiver. |
 | `PH87_RUNS` | `3` | Number of runs, max 16. |

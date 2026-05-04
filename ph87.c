@@ -29,6 +29,8 @@
 #define DEBUG_BITS 64
 #define DEFAULT_TX_CORE 0
 #define DEFAULT_RX_CORE 1
+#define DEFAULT_PAYLOAD_REPEAT 5
+#define MAX_PAYLOAD_BYTES (BITS_TO_TEST / 8)
 
 typedef enum {
     CHANNEL_CLFLUSH = 0,
@@ -47,6 +49,10 @@ typedef struct {
     size_t l3_evict_bytes;
     size_t l3_chunk_bytes;
     const char *csv_path;
+    const char *input_file;
+    uint8_t payload[MAX_PAYLOAD_BYTES];
+    size_t payload_len;
+    int payload_repeat;
 } config_t;
 
 typedef struct {
@@ -193,6 +199,123 @@ static void generate_balanced_bits(uint8_t *bits) {
         bits[i] = bits[j];
         bits[j] = tmp;
     }
+}
+
+static int load_payload_file(config_t *cfg) {
+    if (!cfg->input_file || !*cfg->input_file) {
+        return 0;
+    }
+
+    FILE *fp = fopen(cfg->input_file, "rb");
+    if (!fp) {
+        fprintf(stderr, "[ERROR] No se pudo abrir PH87_INPUT_FILE=%s: %s\n",
+                cfg->input_file, strerror(errno));
+        return -1;
+    }
+
+    cfg->payload_len = fread(cfg->payload, 1, sizeof(cfg->payload), fp);
+    if (ferror(fp)) {
+        fprintf(stderr, "[ERROR] No se pudo leer PH87_INPUT_FILE=%s\n", cfg->input_file);
+        fclose(fp);
+        return -1;
+    }
+    fclose(fp);
+
+    while (cfg->payload_len > 0 &&
+           (cfg->payload[cfg->payload_len - 1] == '\n' || cfg->payload[cfg->payload_len - 1] == '\r')) {
+        cfg->payload_len--;
+    }
+
+    size_t max_payload = BITS_TO_TEST / (8U * (size_t)cfg->payload_repeat);
+    if (cfg->payload_len > max_payload) {
+        fprintf(stderr, "[WARN] Payload truncado de %zu a %zu bytes por PH87_PAYLOAD_REPEAT=%d\n",
+                cfg->payload_len, max_payload, cfg->payload_repeat);
+        cfg->payload_len = max_payload;
+    }
+
+    if (cfg->payload_len == 0) {
+        fprintf(stderr, "[ERROR] PH87_INPUT_FILE esta vacio: %s\n", cfg->input_file);
+        return -1;
+    }
+
+    return 0;
+}
+
+static void overlay_payload_bits(test_harness_t *harness, const config_t *cfg) {
+    size_t pos = 0;
+    for (size_t byte = 0; byte < cfg->payload_len; byte++) {
+        for (int bit = 0; bit < 8; bit++) {
+            uint8_t bit_value = (uint8_t)((cfg->payload[byte] >> (7 - bit)) & 1U);
+            for (int rep = 0; rep < cfg->payload_repeat; rep++) {
+                harness->ground_truth[pos++] = bit_value;
+            }
+        }
+    }
+}
+
+static void print_escaped_bytes(const uint8_t *bytes, size_t len) {
+    putchar('"');
+    for (size_t i = 0; i < len; i++) {
+        uint8_t c = bytes[i];
+        if (c == '\\' || c == '"') {
+            printf("\\%c", c);
+        } else if (c >= 32 && c <= 126) {
+            putchar((int)c);
+        } else if (c == '\n') {
+            printf("\\n");
+        } else if (c == '\r') {
+            printf("\\r");
+        } else if (c == '\t') {
+            printf("\\t");
+        } else {
+            printf("\\x%02x", c);
+        }
+    }
+    putchar('"');
+}
+
+static void print_payload_reconstruction(const config_t *cfg, const test_harness_t *harness,
+                                         const char *label, int run) {
+    if (cfg->payload_len == 0) {
+        return;
+    }
+
+    uint8_t reconstructed[MAX_PAYLOAD_BYTES];
+    int unknown_bits = 0;
+    int byte_errors = 0;
+    memset(reconstructed, 0, sizeof(reconstructed));
+
+    for (size_t byte = 0; byte < cfg->payload_len; byte++) {
+        uint8_t value = 0;
+        for (int bit = 0; bit < 8; bit++) {
+            size_t pos = ((byte * 8U) + (size_t)bit) * (size_t)cfg->payload_repeat;
+            int ones = 0;
+            int zeros = 0;
+            for (int rep = 0; rep < cfg->payload_repeat; rep++) {
+                int8_t rx_bit = harness->rx_bits[pos + (size_t)rep];
+                if (rx_bit < 0) {
+                    unknown_bits++;
+                } else if (rx_bit == 1) {
+                    ones++;
+                } else {
+                    zeros++;
+                }
+            }
+            int rx_bit = ones > zeros ? 1 : 0;
+            value = (uint8_t)((value << 1) | (uint8_t)(rx_bit & 1));
+        }
+        reconstructed[byte] = value;
+        if (reconstructed[byte] != cfg->payload[byte]) {
+            byte_errors++;
+        }
+    }
+
+    printf("[PAYLOAD %s RUN %d] source=%s expected=", label, run + 1, cfg->input_file);
+    print_escaped_bytes(cfg->payload, cfg->payload_len);
+    printf(" reconstructed=");
+    print_escaped_bytes(reconstructed, cfg->payload_len);
+    printf(" byte_errors=%d/%zu unknown_bits=%d repeat=%d\n",
+           byte_errors, cfg->payload_len, unknown_bits, cfg->payload_repeat);
 }
 
 static void touch_buffer(volatile uint8_t *buf, size_t bytes) {
@@ -548,6 +671,7 @@ static int run_experiment(const config_t *cfg, test_harness_t *harness, channel_
         append_csv_row(cfg, label, run, harness->low_median[run], harness->high_median[run],
                        harness->threshold[run], harness->invalid_symbols[run],
                        harness->ber_results[run]);
+        print_payload_reconstruction(cfg, harness, label, run);
         if (verbose) {
             print_truth("[RUN TX] ", harness->ground_truth, DEBUG_BITS);
             print_bits("[RUN RX] ", harness->rx_bits, DEBUG_BITS);
@@ -662,6 +786,8 @@ static config_t read_config(void) {
     cfg.l3_evict_bytes = (size_t)read_u64_env("PH87_L3_EVICT_MB", DEFAULT_L3_EVICT_MB) * 1024ULL * 1024ULL;
     cfg.l3_chunk_bytes = (size_t)read_u64_env("PH87_L3_CHUNK_KB", DEFAULT_L3_CHUNK_KB) * 1024ULL;
     cfg.csv_path = getenv("PH87_CSV");
+    cfg.input_file = getenv("PH87_INPUT_FILE");
+    cfg.payload_repeat = read_odd_int_env("PH87_PAYLOAD_REPEAT", DEFAULT_PAYLOAD_REPEAT, 15);
 
     int default_samples = cfg.channel == CHANNEL_L3 ? DEFAULT_L3_SAMPLES_PER_HALF : DEFAULT_CLFLUSH_SAMPLES_PER_HALF;
     cfg.samples_per_half = read_odd_int_env("PH87_SAMPLES_PER_HALF", default_samples, 31);
@@ -730,6 +856,9 @@ int main(void) {
     }
 
     srand((unsigned)time(NULL));
+    if (load_payload_file(&cfg) != 0) {
+        return 1;
+    }
 
     test_harness_t *harness = mmap(NULL, sizeof(test_harness_t), PROT_READ | PROT_WRITE,
                                    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -738,6 +867,7 @@ int main(void) {
         return 1;
     }
     generate_balanced_bits(harness->ground_truth);
+    overlay_payload_bits(harness, &cfg);
 
     channel_ctx_t ctx;
     if (alloc_channel_ctx(&cfg, &ctx) != 0) {
@@ -749,6 +879,11 @@ int main(void) {
            channel_name(cfg.channel), cpu_count, validate, sweep_cores, load_workers);
     if (cfg.csv_path && *cfg.csv_path) {
         printf("[PH-87] csv=%s\n", cfg.csv_path);
+    }
+    if (cfg.payload_len > 0) {
+        printf("[PH-87] payload_file=%s payload_bytes=%zu payload_repeat=%d max_payload_bytes=%zu\n",
+               cfg.input_file, cfg.payload_len, cfg.payload_repeat,
+               BITS_TO_TEST / (8U * (size_t)cfg.payload_repeat));
     }
     fflush(stdout);
 
